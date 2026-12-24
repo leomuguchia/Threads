@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -18,6 +17,8 @@ import (
 	"threads/internal/memory"
 	"threads/internal/organs"
 	"threads/internal/roles"
+	"threads/internal/steer"
+	"threads/internal/tui"
 )
 
 func main() {
@@ -99,8 +100,31 @@ func main() {
 	}
 	// stops same-user processes reading our keys from /proc
 	syscall.Syscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0)
+	if mem.Read("plan.json") == "" {
+		os.Remove(mem.Path("steer.md"))
+	}
+	hub := &steer.Hub{
+		Save: func(l string) error { return mem.Append("steer.md", l) },
+		Load: func() string { return mem.Read("steer.md") },
+		Status: func() string {
+			var tasks []body.Task
+			if json.Unmarshal([]byte(mem.Read("plan.json")), &tasks) != nil {
+				return "still planning"
+			}
+			return body.Cards(tasks)
+		},
+	}
+	ui := tui.Open()
+	if ui != nil {
+		log.SetOutput(ui)
+		go ui.Listen(hub.Line)
+	} else {
+		go hub.Listen(os.Stdin)
+	}
+	log.Println(steer.Help)
 	t := &body.Threads{
-		Body:    &organs.Body{Mem: mem, In: bufio.NewReader(os.Stdin), Box: box},
+		Hub:     hub,
+		Body:    &organs.Body{Mem: mem, Hub: hub, Box: box},
 		Limit:   lim,
 		Brains:  cfg.Brain,
 		Workers: *workers, HandoffAt: 120_000, Race: *race,
@@ -109,6 +133,10 @@ func main() {
 		log.Fatal("-race needs bwrap and a rival role")
 	}
 	err = t.Run(ctx, goal)
+	if ui != nil {
+		ui.Close()
+		log.SetOutput(os.Stderr)
+	}
 	log.Print("scoreboard\n" + body.Board(mem.Read("score.jsonl")))
 	if err != nil {
 		log.Fatal(err)

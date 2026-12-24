@@ -25,7 +25,7 @@ func habitName(c Task) string {
 }
 
 func (t *Threads) attempt(ctx context.Context, goal string, c Task) error {
-	if !t.Body.Box || c.Check == "" || len(c.Files) == 0 {
+	if !t.Body.Box || c.Check == "" || len(c.Files) == 0 || t.steered(c.ID) {
 		return t.scored(ctx, goal, c, t)
 	}
 	if script := t.Body.Mem.Read(habitName(c)); script != "" {
@@ -56,8 +56,10 @@ func (t *Threads) attempt(ctx context.Context, goal string, c Task) error {
 	if err != nil {
 		return err
 	}
-	if err := t.learn(ctx, c, pre, trace); err != nil {
-		log.Printf("[%s] no habit: %v", c.ID, err)
+	if !t.steered(c.ID) {
+		if err := t.learn(ctx, c, pre, trace); err != nil {
+			log.Printf("[%s] no habit: %v", c.ID, err)
+		}
 	}
 	return os.RemoveAll(pre)
 }

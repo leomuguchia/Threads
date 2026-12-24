@@ -12,6 +12,15 @@ Free, on your machine:
 With OLLAMA_API_KEY set, -demo uses Ollama Cloud instead (billed by Ollama). Pick a model with -demo-model.
 Small models may plan badly: demo mode shows how Threads works, not its quality.
 
+## Steering
+Type at the `>` line while it runs:
+- any text: a note to all agents, read on their next turn
+- `@card text`: a note to one card
+- `/status`, `/pause`, `/resume`
+- `/replan`: the lead rewrites unfinished cards using your notes. Use it when a note changes what a check expects.
+
+Steered cards neither use nor save habits. Ctrl-C stops.
+
 ## Run
     export ANTHROPIC_API_KEY=...    # and/or
     export DEEPSEEK_API_KEY=...

@@ -1,7 +1,6 @@
 package organs
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,11 +19,12 @@ import (
 
 	"threads/internal/brain"
 	"threads/internal/memory"
+	"threads/internal/steer"
 )
 
 type Body struct {
 	Mem   *memory.Store
-	In    *bufio.Reader
+	Hub   *steer.Hub
 	ask   sync.Mutex
 	claim sync.Mutex
 	cards map[string][]string
@@ -146,9 +147,8 @@ func (b *Body) Run(ctx context.Context, task, command string) (string, error) {
 	if !b.Box {
 		b.ask.Lock()
 		defer b.ask.Unlock()
-		fmt.Printf("\n[%s] wants to run: %q\nallow? [y/N] ", task, command)
-		line, _ := b.In.ReadString('\n')
-		if strings.TrimSpace(line) != "y" {
+		log.Printf("[%s] wants to run: %q\nallow? type y or n", task, command)
+		if b.Hub.Ask(ctx) != "y" {
 			return "", errors.New("the user refused this command")
 		}
 	}

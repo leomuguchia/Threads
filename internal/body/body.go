@@ -13,6 +13,7 @@ import (
 	"threads/internal/brain"
 	"threads/internal/limit"
 	"threads/internal/organs"
+	"threads/internal/steer"
 )
 
 type Task struct {
@@ -34,11 +35,15 @@ type Threads struct {
 	Brains             func(role string, fallback bool) (brain.Brain, error)
 	Workers, HandoffAt int
 	Race               bool
+	Hub                *steer.Hub
 }
 
 var planTool = brain.Tool{Name: "plan", Description: "Submit the task list.", Schema: json.RawMessage(`{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"goal":{"type":"string"},"after":{"type":"array","items":{"type":"string"}},"role":{"type":"string","enum":["worker","senior","lead"]},"files":{"type":"array","items":{"type":"string"}},"check":{"type":"string","description":"shell command that proves success, or empty"},"review":{"type":"boolean"}},"required":["id","goal","after","role","files","check","review"]}}},"required":["tasks"]}`)}
 
 func (t *Threads) think(ctx context.Context, b brain.Brain, who, system string, msgs []brain.Message, tools []brain.Tool) (brain.Reply, error) {
+	if err := t.Hub.Wait(ctx); err != nil {
+		return brain.Reply{}, err
+	}
 	if err := t.Limit.Wait(ctx, who); err != nil {
 		return brain.Reply{}, err
 	}
@@ -116,7 +121,8 @@ func (t *Threads) judge(ctx context.Context, task Task, report string) error {
 	if err != nil {
 		return err
 	}
-	work := "Task: " + task.Goal + "\nAgent report: " + report
+	notes, _ := t.Hub.Notes(task.ID, 0)
+	work := "Task: " + task.Goal + said(notes) + "\nAgent report: " + report
 	for _, f := range task.Files {
 		raw, _ := json.Marshal(map[string]string{"path": f})
 		text, err := t.Body.Do(ctx, task.ID, "read", raw)
@@ -151,6 +157,8 @@ func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 	m := t.Body.Mem
 	start := fmt.Sprintf("Overall goal: %s\nYour task %s: %s\nFiles: %v\n\nprogress.md:\n%s\nRelevant history:\n%s",
 		goal, task.ID, task.Goal, task.Files, m.Read("progress.md"), strings.Join(m.Search(task.ID+" "+task.Goal, 10), "\n"))
+	notes, seen := t.Hub.Notes(task.ID, 0)
+	start += said(notes)
 	worker, err := t.Brains(task.Role, task.Fallback)
 	if err != nil {
 		return err
@@ -181,7 +189,10 @@ func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 			}
 			var out string
 			if b.Name == "done" {
-				if err = t.judge(ctx, task, string(b.Input)); err == nil {
+				// a note landed mid-turn, read it before finishing
+				if fresh, _ := t.Hub.Notes(task.ID, seen); len(fresh) > 0 {
+					out = "not done yet, the user just sent a note"
+				} else if err = t.judge(ctx, task, string(b.Input)); err == nil {
 					finished, out = true, "ok"
 				} else {
 					failures++
@@ -214,9 +225,14 @@ func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 		if r.ContextLen > t.HandoffAt {
 			return errHandoff
 		}
+		var fresh []string
+		fresh, seen = t.Hub.Notes(task.ID, seen)
 		if len(results) == 0 {
-			msgs = append(msgs, brain.Message{Role: "user", Content: "Continue with a tool, or call done."})
+			msgs = append(msgs, brain.Message{Role: "user", Content: "Continue with a tool, or call done." + said(fresh)})
 		} else {
+			if len(fresh) > 0 {
+				results = append(results, map[string]any{"type": "text", "text": said(fresh)})
+			}
 			msgs = append(msgs, brain.Message{Role: "user", Content: results})
 		}
 	}
@@ -230,6 +246,17 @@ func ready(task Task, done map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+func Cards(tasks []Task) (out string) {
+	for _, x := range tasks {
+		mark := " "
+		if x.Done {
+			mark = "x"
+		}
+		out += fmt.Sprintf("[%s] %s (%s) %s\n", mark, x.ID, x.Role, x.Goal)
+	}
+	return out
 }
 
 func (t *Threads) Run(ctx context.Context, goal string) error {
@@ -248,6 +275,19 @@ func (t *Threads) Run(ctx context.Context, goal string) error {
 	ends := make(chan end)
 	var failed error
 	for {
+		replan := failed == nil && t.Hub.TakeReplan(false)
+		if replan && len(busy) == 0 {
+			t.Hub.TakeReplan(true)
+			replan = false
+			if next, err := t.revise(ctx, goal, tasks); err != nil {
+				log.Println("replan failed, keeping the old plan:", err)
+			} else if err := t.save(next); err != nil {
+				failed = err
+			} else {
+				tasks, deaths = next, map[int]int{}
+				log.Printf("new plan:\n%s", Cards(tasks))
+			}
+		}
 		for i, x := range tasks {
 			if x.Role == "" {
 				x.Role, tasks[i].Role = "worker", "worker"
@@ -259,7 +299,7 @@ func (t *Threads) Run(ctx context.Context, goal string) error {
 					clash = clash || slices.Contains(x.Files, a)
 				}
 			}
-			if !clash && failed == nil && !x.Done && !busy[i] && len(busy) < max(1, t.Workers) && ready(x, done) {
+			if !clash && !replan && failed == nil && !x.Done && !busy[i] && len(busy) < max(1, t.Workers) && ready(x, done) {
 				busy[i] = true
 				go func() { ends <- end{i, t.attempt(ctx, goal, x)} }()
 			}
