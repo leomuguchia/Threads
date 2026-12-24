@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"threads/internal/brain"
@@ -35,7 +36,7 @@ func TestPlanWorkDieResume(t *testing.T) {
 	mem := &memory.Store{Root: t.TempDir()}
 	os.Mkdir(mem.Path(""), 0o700)
 	b := brain.Claude{URL: srv.URL}
-	th := &Threads{Body: &organs.Body{Mem: mem}, Limit: &limit.Limiter{Path: mem.Path("usage.json")}, Brains: func(string, bool) (brain.Brain, error) { return b, nil }, Workers: 2, HandoffAt: 1000}
+	th := &Threads{Body: &organs.Body{Mem: mem}, Limit: &limit.Limiter{Mem: mem}, Brains: func(string, bool) (brain.Brain, error) { return b, nil }, Workers: 2, HandoffAt: 1000}
 	if err := th.Run(context.Background(), "greet"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestFailedCardMovesUp(t *testing.T) {
 	mem := &memory.Store{Root: t.TempDir()}
 	os.Mkdir(mem.Path(""), 0o700)
 	os.WriteFile(mem.Path("plan.json"), []byte(`[{"id":"a","goal":"g","role":"worker","files":["x.json"]}]`), 0o600)
-	th := &Threads{Body: &organs.Body{Mem: mem}, Limit: &limit.Limiter{Path: mem.Path("u")}, HandoffAt: 1000,
+	th := &Threads{Body: &organs.Body{Mem: mem}, Limit: &limit.Limiter{Mem: mem}, HandoffAt: 1000,
 		Brains: func(r string, _ bool) (brain.Brain, error) { roles = append(roles, r); return broken{}, nil }}
 	if err := th.Run(context.Background(), "g"); err == nil || len(roles) != 3 {
 		t.Fatal(err, roles)
@@ -64,4 +65,14 @@ type broken struct{}
 
 func (broken) Think(context.Context, string, []brain.Message, []brain.Tool) (brain.Reply, error) {
 	return brain.Reply{Blocks: []brain.Block{{Type: "tool_use", ID: "1", Name: "write", Input: []byte(`{"path":"x.json","content":"{"}`)}}}, nil
+}
+
+func scores(m *memory.Store) []string {
+	s, _ := m.Scores()
+	return s
+}
+
+func plan(m *memory.Store) string {
+	s, _ := m.Tasks()
+	return strings.Join(s, "\n")
 }

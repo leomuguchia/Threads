@@ -25,22 +25,34 @@ func (c Claude) Think(ctx context.Context, system string, msgs []Message, tools 
 	if err != nil {
 		return Reply{}, err
 	}
+	data, h, err := post(ctx, c.URL, body, map[string]string{"x-api-key": c.Key, "anthropic-version": "2023-06-01"})
+	if err != nil {
+		return Reply{}, err
+	}
+	return parse(ctx, data, h)
+}
+
+func (c Claude) ModelName() string { return c.Model }
+
+// post sends JSON, retrying rate limits and server errors.
+func post(ctx context.Context, url string, body []byte, headers map[string]string) ([]byte, http.Header, error) {
 	for try := 0; ; try++ {
-		req, err := http.NewRequestWithContext(ctx, "POST", c.URL, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 		if err != nil {
-			return Reply{}, err
+			return nil, nil, err
 		}
-		req.Header.Set("x-api-key", c.Key)
-		req.Header.Set("anthropic-version", "2023-06-01")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
 		req.Header.Set("content-type", "application/json")
 		res, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
 		if err != nil {
-			return Reply{}, err
+			return nil, nil, err
 		}
 		data, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil {
-			return Reply{}, err
+			return nil, nil, err
 		}
 		if (res.StatusCode == 429 || res.StatusCode >= 500) && try < 8 {
 			d := time.Duration(1<<try) * time.Second
@@ -49,14 +61,14 @@ func (c Claude) Think(ctx context.Context, system string, msgs []Message, tools 
 			}
 			log.Printf("API %d, waiting %s", res.StatusCode, d)
 			if err := limit.Sleep(ctx, d); err != nil {
-				return Reply{}, err
+				return nil, nil, err
 			}
 			continue
 		}
 		if res.StatusCode != 200 {
-			return Reply{}, fmt.Errorf("API %d: %s", res.StatusCode, data)
+			return nil, nil, fmt.Errorf("API %d: %s", res.StatusCode, data)
 		}
-		return parse(ctx, data, res.Header)
+		return data, res.Header, nil
 	}
 }
 

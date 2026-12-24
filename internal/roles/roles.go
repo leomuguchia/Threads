@@ -11,7 +11,8 @@ import (
 	"threads/internal/brain"
 )
 
-type Provider struct{ URL, Env string }
+// Format is "" for Anthropic's API or "openai" for chat completions.
+type Provider struct{ URL, Env, Format string }
 
 type Choice struct{ Provider, Model string }
 
@@ -26,8 +27,8 @@ type Config struct {
 }
 
 var (
-	claude   = Provider{"https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"}
-	deepseek = Provider{"https://api.deepseek.com/anthropic/v1/messages", "DEEPSEEK_API_KEY"}
+	claude   = Provider{URL: "https://api.anthropic.com/v1/messages", Env: "ANTHROPIC_API_KEY"}
+	deepseek = Provider{URL: "https://api.deepseek.com/anthropic/v1/messages", Env: "DEEPSEEK_API_KEY"}
 )
 
 func Demo(model string) Config {
@@ -39,7 +40,7 @@ func Demo(model string) Config {
 	if model == "" {
 		model = def
 	}
-	c := Config{Providers: map[string]Provider{"ollama": {url, "OLLAMA_API_KEY"}}, Roles: map[string]Role{}}
+	c := Config{Providers: map[string]Provider{"ollama": {URL: url, Env: "OLLAMA_API_KEY"}}, Roles: map[string]Role{}}
 	for _, r := range []string{"lead", "reviewer", "senior", "worker", "rival"} {
 		c.Roles[r] = Role{Choice: Choice{"ollama", model}}
 	}
@@ -103,5 +104,11 @@ func (c Config) Brain(role string, fallback bool) (brain.Brain, error) {
 	if key == "" {
 		return nil, fmt.Errorf("%s: set the key for provider %q (%s)", role, ch.Provider, p.Env)
 	}
-	return brain.Claude{URL: p.URL, Key: key, Model: ch.Model}, nil
+	switch p.Format {
+	case "", "anthropic":
+		return brain.Claude{URL: p.URL, Key: key, Model: ch.Model}, nil
+	case "openai":
+		return brain.OpenAI{URL: p.URL, Key: key, Model: ch.Model}, nil
+	}
+	return nil, fmt.Errorf("provider %q: unknown format %q", ch.Provider, p.Format)
 }

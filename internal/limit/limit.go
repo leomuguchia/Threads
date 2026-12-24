@@ -2,11 +2,11 @@ package limit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"sync"
 	"time"
+
+	"threads/internal/memory"
 )
 
 type Window struct {
@@ -14,31 +14,21 @@ type Window struct {
 	Tokens int
 }
 
-type Spend struct {
-	At     time.Time
-	Who    string
-	Tokens int
-}
-
 type Limiter struct {
 	mu      sync.Mutex
-	Path    string
+	Mem     *memory.Store // nil keeps spend in process only
 	Windows []Window
 	Budget  int
-	history []Spend
+	history []memory.Spend
 }
 
 var ErrBudget = errors.New("task budget spent")
 
-func (l *Limiter) Load() error {
-	b, err := os.ReadFile(l.Path)
-	if os.IsNotExist(err) {
-		return nil
+func (l *Limiter) Load() (err error) {
+	if l.Mem != nil {
+		l.history, err = l.Mem.Spends()
 	}
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, &l.history)
+	return err
 }
 
 func (l *Limiter) delay(now time.Time) (d time.Duration) {
@@ -69,12 +59,16 @@ func (l *Limiter) Spent(who string) (n int) {
 	return n
 }
 
-func (l *Limiter) Retire() {
+func (l *Limiter) Retire() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for i := range l.history {
 		l.history[i].Who = ""
 	}
+	if l.Mem == nil {
+		return nil
+	}
+	return l.Mem.RetireSpends()
 }
 
 func (l *Limiter) Wait(ctx context.Context, who string) error {
@@ -103,12 +97,12 @@ func (l *Limiter) Wait(ctx context.Context, who string) error {
 func (l *Limiter) Charge(who string, tokens int) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.history = append(l.history, Spend{time.Now(), who, tokens})
-	b, err := json.Marshal(l.history)
-	if err != nil {
-		return err
+	s := memory.Spend{At: time.Now(), Who: who, Tokens: tokens}
+	l.history = append(l.history, s)
+	if l.Mem == nil {
+		return nil
 	}
-	return os.WriteFile(l.Path, b, 0o600)
+	return l.Mem.AddSpend(s)
 }
 
 func Sleep(ctx context.Context, d time.Duration) error {

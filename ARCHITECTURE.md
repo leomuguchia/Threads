@@ -88,12 +88,17 @@ Every agent, the lead included, can be replaced at any point.
 .threads/
   brief.md          goal and rules
   map.md            each file and its job
-  progress/<agent>.md   now, next, decisions and why
+  progress/<card>.md    now, next, decisions and why
+  progress/done.md      one line per passed card
   log.jsonl         everything that happened
   threads.db        SQLite: task state, costs, FTS5 search
-  wip.zip           the handover bundle
+  work/             each card's own copy of the project
+  git/              private git history: every step, and every pass on main
+  habits/           scripts that redo passed cards
+  organs/           grown tools and their old versions
+  wip.zip           the handover bundle, written after each card
 ```
-Files are the truth and the search index can be rebuilt from them. Task state lives in SQLite and is exported to progress files. Finished detail leaves progress and stays in the log.
+Files are the truth and the search index can be rebuilt from them. Task state lives in SQLite. Progress files record each card's steps. Finished detail leaves progress and stays in the log.
 
 Retrieval order: exact lookups (card, files, errors) first, then BM25 text search.
 
@@ -103,17 +108,21 @@ Retrieval order: exact lookups (card, files, errors) first, then BM25 text searc
 - You choose which providers may see each project.
 - An agent may propose a new organ. It joins only after tests and your approval, and the old one is kept.
 
-## 8. Current state of the code
+## 8. What is built
 Threads is for any work in a folder, not only code.
 
-Built: role and key manager (Claude, DeepSeek, Ollama demo mode), lead planning, parallel scheduling, card file ownership, checks, reviewer, escalation, handoff, limits and budgets, log search, WIP zip, bwrap sandbox, habits, saved plans, races, scoreboard. Tested against fake brains only.
+Built: role and key manager (Claude, DeepSeek, any OpenAI-format API, Ollama demo mode), lead planning, parallel scheduling, card file ownership, isolated card copies, checks, protected tests, reviewer, escalation, routing by history, handoff, limits and budgets, SQLite state with FTS5 search, code map and context builder, per-card progress, commit per step, web fetch, self-grown organs, WIP zip, bwrap sandbox, habits, saved plans, races, scoreboard.
 
-Not built: SQLite and FTS5, context builder and map, per-agent progress files, commit per step, automatic routing by history, OpenAI-format adapter, web organ, self-grown organs.
+Design trade-offs:
+- Isolation over speed: each card copies the project (without .git and node_modules), so cost grows with folder size.
+- A habit is refused if it gives the same output with its inputs emptied. A script that pastes most of the answer and reads a little input still passes.
+- The web organ fetches a page you name. It does not search.
+- Test files are recognised by name and folder. Tests written inside source files are not protected.
 
-## 9. Build plan
+## 9. Stages
 | Stage | Build | Passes when |
 |---|---|---|
-| 1. Survive | run with real Claude key, fix what breaks | killed mid-task, it finishes correctly |
+| 1. Survive | resume and handoff | killed mid-task, it finishes correctly |
 | 2. Roles | role manager, DeepSeek adapter | the lead can be swapped by config alone |
 | 3. Cards | cards, tests, reflexes | broken output never reaches the project |
 | 4. Memory | SQLite, FTS5, context builder, map | search over 300k log lines takes under 1 s |
@@ -121,7 +130,7 @@ Not built: SQLite and FTS5, context builder and map, per-agent progress files, c
 | 6. Learn | scoreboard, auto routing | cost per passed task goes down |
 | 7. Grow | sandbox, new organs | a proposed organ passes and can be rolled back |
 
-## 10. Open decisions
-- Review every output, or only risky and failed ones? Suggested: the second.
-- Which sandbox to use for commands.
-- Which open models to support first.
+## 10. Decisions
+- Review runs on risky or unprovable cards, not on every output.
+- Commands are sandboxed with bubblewrap.
+- Open models run through Ollama or any OpenAI-format API.

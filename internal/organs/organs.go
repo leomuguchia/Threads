@@ -18,20 +18,40 @@ import (
 	"time"
 
 	"threads/internal/brain"
+	"threads/internal/history"
 	"threads/internal/memory"
 	"threads/internal/steer"
 )
 
+// askLock keeps one question on screen at a time, across every body.
+var askLock sync.Mutex
+
 type Body struct {
-	Mem   *memory.Store
-	Hub   *steer.Hub
-	ask   sync.Mutex
-	claim sync.Mutex
-	cards map[string][]string
-	Box   bool
+	Mem       *memory.Store
+	Hub       *steer.Hub
+	Dir       string // where files are worked on, empty for the project itself
+	History   *history.Log
+	Web       bool // fetch without asking
+	EditTests bool // let cards change existing tests
+	claim     sync.Mutex
+	cards     map[string][]string
+	locked    map[string][]string
+	Box       bool
 }
 
-type Args struct{ Path, Content, Old, New, Text, Command string }
+// Sub is the same body working in another folder.
+func (b *Body) Sub(dir string, h *history.Log) *Body {
+	return &Body{Mem: b.Mem, Hub: b.Hub, Dir: dir, History: h, Web: b.Web, EditTests: b.EditTests, Box: b.Box}
+}
+
+func (b *Body) Root() string {
+	if b.Dir != "" {
+		return b.Dir
+	}
+	return b.Mem.Root
+}
+
+type Args struct{ Path, Content, Old, New, Text, Command, URL string }
 
 func tool(name, desc string, params ...string) brain.Tool {
 	props := map[string]any{}
@@ -50,7 +70,8 @@ var Tools = []brain.Tool{
 	tool("write", "Create or replace a whole file.", "path", "content"),
 	tool("edit", "Replace one unique piece of a file.", "path", "old", "new"),
 	tool("run", "Run a shell command to test or inspect. It may not be able to write; change files with write or edit.", "command"),
-	tool("note", "Record a decision, what failed, or the next step in progress.md.", "text"),
+	tool("note", "Record what you are doing now, what is next, or a decision and why.", "text"),
+	tool("web", "Fetch a public web page as text.", "url"),
 	tool("done", "Finish the task with a short report.", "text"),
 }
 
@@ -58,7 +79,7 @@ func (b *Body) safe(path string) (string, error) {
 	if !filepath.IsLocal(path) {
 		return "", errors.New("refused: outside the project")
 	}
-	full := b.Mem.Root
+	full := b.Root()
 	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
 		if part == ".git" || part == ".threads" || strings.HasPrefix(part, ".env") || part == "roles.json" {
 			return "", errors.New("refused: protected path")
@@ -72,7 +93,7 @@ func (b *Body) safe(path string) (string, error) {
 }
 
 func (b *Body) files() (out []string) {
-	filepath.WalkDir(b.Mem.Root, func(p string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(b.Root(), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -80,7 +101,7 @@ func (b *Body) files() (out []string) {
 			return filepath.SkipDir
 		}
 		if d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".env") {
-			rel, _ := filepath.Rel(b.Mem.Root, p)
+			rel, _ := filepath.Rel(b.Root(), p)
 			out = append(out, rel)
 		}
 		return nil
@@ -96,7 +117,10 @@ func (b *Body) change(task, path, content string) error {
 	if !b.owns(task, path) {
 		return fmt.Errorf("refused: %s is not on your card", path)
 	}
-	if err := b.Mem.Append("progress.md", "- ["+task+"] starting "+path); err != nil {
+	if b.isLocked(task, path) {
+		return fmt.Errorf("refused: %s is a test that judges this card, fix the work instead", path)
+	}
+	if err := b.Mem.Note(task, "starting "+path); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -121,10 +145,11 @@ func (b *Body) change(task, path, content string) error {
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		return err
 	}
-	if err := b.Mem.Append("progress.md", "- ["+task+"] done "+path); err != nil {
+	if err := b.Mem.Note(task, "done "+path); err != nil {
 		return err
 	}
-	return b.Mem.Snapshot()
+	b.History.Commit(task, b.Root(), task+": write "+path, []string{path})
+	return nil
 }
 
 func (b *Body) Grant(task string, files []string) {
@@ -142,30 +167,33 @@ func (b *Body) owns(task, path string) bool {
 	return slices.ContainsFunc(b.cards[task], func(f string) bool { return filepath.Clean(f) == filepath.Clean(path) })
 }
 
+func (b *Body) approve(ctx context.Context, question string) bool {
+	askLock.Lock()
+	defer askLock.Unlock()
+	log.Printf("%s\nallow? type y or n", question)
+	return b.Hub.Ask(ctx) == "y"
+}
+
 func (b *Body) Run(ctx context.Context, task, command string) (string, error) {
+	return b.run(ctx, task, command)
+}
+
+func (b *Body) run(ctx context.Context, task, command string, env ...string) (string, error) {
 	var cmd *exec.Cmd
-	if !b.Box {
-		b.ask.Lock()
-		defer b.ask.Unlock()
-		log.Printf("[%s] wants to run: %q\nallow? type y or n", task, command)
-		if b.Hub.Ask(ctx) != "y" {
-			return "", errors.New("the user refused this command")
-		}
+	if !b.Box && !b.approve(ctx, fmt.Sprintf("[%s] wants to run: %q", task, command)) {
+		return "", errors.New("the user refused this command")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if b.Box {
-		cmd = sandbox(ctx, b.Mem.Root, command, false)
+		cmd = sandbox(ctx, b.Root(), b.Mem.Root, command, false, env...)
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", command)
-		cmd.Dir = b.Mem.Root
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+		cmd.Dir = b.Root()
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, env...)
 	}
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
-	if serr := b.Mem.Snapshot(); serr != nil {
-		return "", serr
-	}
 	if err != nil {
 		return "", fmt.Errorf("%v\n%s", err, clip(string(out)))
 	}
@@ -223,9 +251,13 @@ func (b *Body) Do(ctx context.Context, task, name string, raw json.RawMessage) (
 	case "run":
 		out, err = b.Run(ctx, task, a.Command)
 	case "note":
-		return "noted", b.Mem.Append("progress.md", "- ["+task+"] "+a.Text)
+		return "noted", b.Mem.Note(task, a.Text)
+	case "web":
+		out, err = b.fetch(ctx, task, a.URL)
+	case "propose_organ":
+		return b.propose(ctx, task, raw)
 	default:
-		return "", errors.New("no such organ")
+		out, err = b.grown(ctx, task, name, raw)
 	}
 	return clip(out), err
 }

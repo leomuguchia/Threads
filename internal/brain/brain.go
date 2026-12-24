@@ -32,3 +32,6 @@ type Reply struct {
 type Brain interface {
 	Think(ctx context.Context, system string, msgs []Message, tools []Tool) (Reply, error)
 }
+
+// Named is for brains that can say which model they are, for the scoreboard.
+type Named interface{ ModelName() string }

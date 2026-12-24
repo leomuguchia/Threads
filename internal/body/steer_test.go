@@ -44,12 +44,12 @@ func TestSteer(t *testing.T) {
 		}
 		return "done", `{"text":"ok"}`
 	})
-	th := &Threads{Body: &organs.Body{Mem: mem, Hub: hub}, Hub: hub, HandoffAt: 1000, Limit: &limit.Limiter{Path: mem.Path("u")},
+	th := &Threads{Body: &organs.Body{Mem: mem, Hub: hub}, Hub: hub, HandoffAt: 1000, Limit: &limit.Limiter{Mem: mem},
 		Brains: func(string, bool) (brain.Brain, error) { return fake, nil }}
 	if err := th.Run(context.Background(), "g"); err != nil {
 		t.Fatal(err)
 	}
-	if !heard || !replanned || !strings.Contains(mem.Read("plan.json"), `"b"`) {
-		t.Fatal(heard, replanned, turn, mem.Read("plan.json"))
+	if !heard || !replanned || !strings.Contains(plan(mem), `"b"`) {
+		t.Fatal(heard, replanned, turn, plan(mem))
 	}
 }

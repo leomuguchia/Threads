@@ -38,8 +38,8 @@ func TestHabit(t *testing.T) {
 		os.WriteFile(dir+"/in.txt", []byte("hi\n"), 0o600)
 		var calls atomic.Int32
 		run := func() {
-			os.WriteFile(mem.Path("plan.json"), []byte(`[{"id":"a","goal":"upper","role":"worker","files":["out.txt"],"check":"test \"$(tr a-z A-Z < in.txt)\" = \"$(cat out.txt)\""}]`), 0o600)
-			th := &Threads{Body: &organs.Body{Mem: mem, Box: true}, Limit: &limit.Limiter{Path: mem.Path("u")}, HandoffAt: 1000, Race: race,
+			SaveTasks(mem, []Task{{ID: "a", Goal: "upper", Role: "worker", Files: []string{"out.txt"}, Check: `test "$(tr a-z A-Z < in.txt)" = "$(cat out.txt)"`}})
+			th := &Threads{Body: &organs.Body{Mem: mem, Box: true}, Limit: &limit.Limiter{Mem: mem}, HandoffAt: 1000, Race: race,
 				Brains: func(string, bool) (brain.Brain, error) { return fake{&calls}, nil }}
 			if race {
 				th.Workers = 1
@@ -55,7 +55,7 @@ func TestHabit(t *testing.T) {
 		run()
 		got, _ := os.ReadFile(dir + "/out.txt")
 		if string(got) != "BYE\n" || (!race && calls.Load() != first) || (race && calls.Load() != 0) {
-			t.Fatal(race, string(got), first, calls.Load(), Board(mem.Read("score.jsonl")))
+			t.Fatal(race, string(got), first, calls.Load(), Board(scores(mem)))
 		}
 	}
 }

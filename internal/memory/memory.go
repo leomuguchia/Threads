@@ -1,25 +1,23 @@
+// Package memory keeps everything Threads knows outside the models: plain files and one SQLite database.
 package memory
 
 import (
 	"archive/zip"
+	"database/sql"
 	"encoding/json"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 type Store struct {
 	mu   sync.Mutex
 	Root string
+	db   *sql.DB
 }
-
-func (s *Store) At(root string) *Store { return &Store{Root: root} }
 
 func (s *Store) Path(name string) string { return filepath.Join(s.Root, ".threads", name) }
 
@@ -28,10 +26,22 @@ func (s *Store) Read(name string) string {
 	return string(b)
 }
 
+func (s *Store) Write(name, text string) error {
+	p := s.Path(name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(text), 0o600)
+}
+
 func (s *Store) Append(name, line string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := os.OpenFile(s.Path(name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	p := s.Path(name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -50,53 +60,7 @@ func (s *Store) Log(task, kind, text string) error {
 	return s.Append("log.jsonl", "\n"+string(b)) // leading newline isolates a torn write
 }
 
-func words(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-}
-
-func (s *Store) Search(query string, n int) []string {
-	var docs [][]string
-	var lines []string
-	df, total := map[string]int{}, 0
-	for _, l := range strings.Split(s.Read("log.jsonl"), "\n") {
-		w := words(l)
-		if len(w) == 0 {
-			continue
-		}
-		docs, lines, total = append(docs, w), append(lines, l), total+len(w)
-		seen := map[string]bool{}
-		for _, x := range w {
-			if !seen[x] {
-				df[x]++
-				seen[x] = true
-			}
-		}
-	}
-	score := make([]float64, len(docs))
-	var hits []int
-	for i, d := range docs {
-		for _, q := range words(query) {
-			tf := 0.0
-			for _, x := range d {
-				if x == q {
-					tf++
-				}
-			}
-			idf := math.Log(1 + (float64(len(docs)-df[q])+0.5)/(float64(df[q])+0.5))
-			score[i] += idf * tf * 2.2 / (tf + 1.2*(0.25+0.75*float64(len(d))*float64(len(docs))/float64(total)))
-		}
-		if score[i] > 0 {
-			hits = append(hits, i)
-		}
-	}
-	slices.SortStableFunc(hits, func(a, b int) int { return int(math.Copysign(1, score[b]-score[a])) })
-	var out []string
-	for _, i := range hits[:min(n, len(hits))] {
-		out = append(out, lines[i])
-	}
-	return out
-}
-
+// Snapshot writes the handover bundle. It reads the whole project, so call it per card, not per step.
 func (s *Store) Snapshot() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,7 +74,7 @@ func (s *Store) Snapshot() error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || p == s.Path("pre")) {
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || p == s.Path("pre") || p == s.Path("work") || p == s.Path("git")) {
 			return filepath.SkipDir
 		}
 		rel, _ := filepath.Rel(s.Root, p)

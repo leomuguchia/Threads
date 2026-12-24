@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"threads/internal/builder"
+
 	"threads/internal/brain"
 )
 
@@ -36,7 +38,7 @@ func (t *Threads) revise(ctx context.Context, goal string, tasks []Task) ([]Task
 	if err != nil {
 		return nil, err
 	}
-	files, err := t.Body.Do(ctx, "plan", "list", json.RawMessage("{}"))
+	files, err := builder.Map(t.Body.Mem)
 	if err != nil {
 		return nil, err
 	}
