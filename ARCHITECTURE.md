@@ -106,9 +106,9 @@ Retrieval order: exact lookups (card, files, errors) first, then BM25 text searc
 ## 8. Current state of the code
 Threads is for any work in a folder, not only code.
 
-Built: role and key manager (any Anthropic-format provider, fallback, manual choice), lead planning task cards, parallel scheduling with file ownership, checks, reviewer, escalation, handoff, draft-on-broken-file (Go and JSON), stuck-loop stop, limit waits, budgets, log search, WIP zip. Tested against fake brains only.
+Built: role and key manager (Claude, DeepSeek, Ollama demo mode), lead planning, parallel scheduling, card file ownership, checks, reviewer, escalation, handoff, limits and budgets, log search, WIP zip, bwrap sandbox, habits, saved plans, races, scoreboard. Tested against fake brains only.
 
-Not built: SQLite and FTS5, context builder and map, per-agent progress files, sandbox, commit per step, scoreboard, automatic routing by history, OpenAI-format adapter, web organ, self-grown organs.
+Not built: SQLite and FTS5, context builder and map, per-agent progress files, commit per step, automatic routing by history, OpenAI-format adapter, web organ, self-grown organs.
 
 ## 9. Build plan
 | Stage | Build | Passes when |

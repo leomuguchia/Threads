@@ -1,4 +1,3 @@
-// Package memory is what outlives a brain.
 package memory
 
 import (
@@ -17,8 +16,10 @@ import (
 
 type Store struct {
 	mu   sync.Mutex
-	Root string // your project; memory lives in Root/.threads
+	Root string
 }
+
+func (s *Store) At(root string) *Store { return &Store{Root: root} }
 
 func (s *Store) Path(name string) string { return filepath.Join(s.Root, ".threads", name) }
 
@@ -46,14 +47,13 @@ func (s *Store) Log(task, kind, text string) error {
 	if err != nil {
 		return err
 	}
-	return s.Append("log.jsonl", "\n"+string(b)) // blank line isolates a torn write
+	return s.Append("log.jsonl", "\n"+string(b)) // leading newline isolates a torn write
 }
 
 func words(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
 
-// Search ranks log lines with BM25. It scans; move to SQLite FTS5 when slow.
 func (s *Store) Search(query string, n int) []string {
 	var docs [][]string
 	var lines []string
@@ -97,7 +97,6 @@ func (s *Store) Search(query string, n int) []string {
 	return out
 }
 
-// Snapshot rebuilds .threads/wip.zip and swaps it in whole.
 func (s *Store) Snapshot() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,11 +110,11 @@ func (s *Store) Snapshot() error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || p == s.Path("pre")) {
 			return filepath.SkipDir
 		}
 		rel, _ := filepath.Rel(s.Root, p)
-		if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), "wip.") || d.Name() == ".env" {
+		if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), "wip.") || strings.HasPrefix(d.Name(), ".env") {
 			return nil
 		}
 		b, err := os.ReadFile(p)

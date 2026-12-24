@@ -13,13 +13,12 @@ import (
 	"threads/internal/organs"
 )
 
-// A fake API: plan, write a file, crash once, then the replacement finishes.
 func TestPlanWorkDieResume(t *testing.T) {
 	call := func(name, input string) string {
 		return `{"content":[{"type":"tool_use","id":"t1","name":"` + name + `","input":` + input + `}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`
 	}
 	replies := []string{
-		call("plan", `{"tasks":[{"id":"a","goal":"greet","after":[]}]}`),
+		call("plan", `{"tasks":[{"id":"a","goal":"greet","after":[],"files":["hello.txt"]}]}`),
 		call("write", `{"path":"hello.txt","content":"hi"}`),
 		"",
 		call("done", `{"text":"ok"}`),
@@ -50,7 +49,7 @@ func TestFailedCardMovesUp(t *testing.T) {
 	roles := []string{}
 	mem := &memory.Store{Root: t.TempDir()}
 	os.Mkdir(mem.Path(""), 0o700)
-	os.WriteFile(mem.Path("plan.json"), []byte(`[{"id":"a","goal":"g","role":"worker"}]`), 0o600)
+	os.WriteFile(mem.Path("plan.json"), []byte(`[{"id":"a","goal":"g","role":"worker","files":["x.json"]}]`), 0o600)
 	th := &Threads{Body: &organs.Body{Mem: mem}, Limit: &limit.Limiter{Path: mem.Path("u")}, HandoffAt: 1000,
 		Brains: func(r string, _ bool) (brain.Brain, error) { roles = append(roles, r); return broken{}, nil }}
 	if err := th.Run(context.Background(), "g"); err == nil || len(roles) != 3 {
@@ -61,7 +60,6 @@ func TestFailedCardMovesUp(t *testing.T) {
 	}
 }
 
-// broken always writes invalid JSON.
 type broken struct{}
 
 func (broken) Think(context.Context, string, []brain.Message, []brain.Tool) (brain.Reply, error) {

@@ -1,4 +1,3 @@
-// Package roles is the role manager and key manager: which provider and model does which job.
 package roles
 
 import (
@@ -12,7 +11,6 @@ import (
 	"threads/internal/brain"
 )
 
-// Provider is any service that speaks the Anthropic Messages format.
 type Provider struct{ URL, Env string }
 
 type Choice struct{ Provider, Model string }
@@ -27,7 +25,27 @@ type Config struct {
 	Roles     map[string]Role
 }
 
-// Load reads roles.json, or picks defaults from the keys you have set.
+var (
+	claude   = Provider{"https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"}
+	deepseek = Provider{"https://api.deepseek.com/anthropic/v1/messages", "DEEPSEEK_API_KEY"}
+)
+
+func Demo(model string) Config {
+	url, def := "https://ollama.com/v1/messages", "gpt-oss:20b"
+	if os.Getenv("OLLAMA_API_KEY") == "" {
+		url, def = "http://localhost:11434/v1/messages", "qwen3:4b"
+		os.Setenv("OLLAMA_API_KEY", "ollama") // local ignores it
+	}
+	if model == "" {
+		model = def
+	}
+	c := Config{Providers: map[string]Provider{"ollama": {url, "OLLAMA_API_KEY"}}, Roles: map[string]Role{}}
+	for _, r := range []string{"lead", "reviewer", "senior", "worker", "rival"} {
+		c.Roles[r] = Role{Choice: Choice{"ollama", model}}
+	}
+	return c
+}
+
 func Load(path string) (c Config, err error) {
 	b, err := os.ReadFile(path)
 	if err == nil {
@@ -36,25 +54,35 @@ func Load(path string) (c Config, err error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return c, err
 	}
-	c.Providers = map[string]Provider{
-		"claude":   {"https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"},
-		"deepseek": {"https://api.deepseek.com/anthropic/v1/messages", "DEEPSEEK_API_KEY"},
+	hasClaude, hasDeep := os.Getenv(claude.Env) != "", os.Getenv(deepseek.Env) != ""
+	if !hasClaude && !hasDeep {
+		return c, errors.New("set ANTHROPIC_API_KEY and/or DEEPSEEK_API_KEY, or try -demo")
 	}
-	strong := Role{Choice: Choice{"claude", "claude-opus-5-6"}}
-	mid := Role{Choice: Choice{"claude", "claude-sonnet-5-6"}}
-	worker := mid
-	if os.Getenv("DEEPSEEK_API_KEY") != "" {
-		worker = Role{Choice{"deepseek", "deepseek-flash"}, &Choice{"claude", "claude-haiku-5-5"}}
+	opus := Choice{"claude", "claude-opus-5-6"}
+	sonnet := Choice{"claude", "claude-sonnet-5-6"}
+	haiku := Choice{"claude", "claude-haiku-5-5"}
+	pro := Choice{"deepseek", "deepseek-v4-pro"}
+	flash := Choice{"deepseek", "deepseek-flash"}
+
+	strong, mid, worker, rival := Role{Choice: opus}, Role{Choice: sonnet}, Role{Choice: sonnet}, Role{Choice: haiku}
+	switch {
+	case hasClaude && hasDeep:
+		strong.Fallback, mid.Fallback = &pro, &pro
+		worker = Role{flash, &haiku}
+	case hasDeep:
+		strong, mid, worker, rival = Role{Choice: pro}, Role{Choice: pro}, Role{Choice: flash}, Role{Choice: pro}
 	}
-	c.Roles = map[string]Role{"lead": strong, "reviewer": strong, "senior": mid, "worker": worker}
+	c.Providers = map[string]Provider{"claude": claude, "deepseek": deepseek}
+	c.Roles = map[string]Role{"lead": strong, "reviewer": strong, "senior": mid, "worker": worker, "rival": rival}
 	return c, nil
 }
 
-// Set applies a manual choice such as "worker=deepseek:deepseek-v4-pro".
 func (c Config) Set(s string) error {
 	role, rest, ok := strings.Cut(s, "=")
 	p, m, ok2 := strings.Cut(rest, ":")
-	if _, known := c.Roles[role]; !ok || !ok2 || !known {
+	_, known := c.Roles[role]
+	_, has := c.Providers[p]
+	if !ok || !ok2 || !known || !has {
 		return fmt.Errorf("want role=provider:model, got %q", s)
 	}
 	c.Roles[role] = Role{Choice: Choice{p, m}}

@@ -1,4 +1,3 @@
-// Package brain is pluggable: implement Brain to use another model.
 package brain
 
 import (
@@ -23,11 +22,11 @@ type Block struct {
 }
 
 type Reply struct {
-	Raw        []json.RawMessage // sent back unchanged on the next turn
+	Raw        []json.RawMessage // echo back as is
 	Blocks     []Block
 	Stop       string
-	Spent      int // tokens to charge
-	ContextLen int // size of the conversation
+	Spent      int
+	ContextLen int
 }
 
 type Brain interface {

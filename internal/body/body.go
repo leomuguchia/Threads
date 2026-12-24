@@ -1,4 +1,3 @@
-// Package body is the coordinator and workers. All state is on disk, so either can be replaced.
 package body
 
 import (
@@ -17,16 +16,16 @@ import (
 )
 
 type Task struct {
-	ID     string   `json:"id"`
-	Goal   string   `json:"goal"`
-	After  []string `json:"after"`
-	Done   bool     `json:"done"`
-	Role   string   `json:"role"`
-	Files  []string `json:"files"`
-	Check  string   `json:"check"`
-	Review bool     `json:"review"`
-	// Fallback is set after a death so the next agent uses the other provider.
-	Fallback bool `json:"-"`
+	ID       string           `json:"id"`
+	Goal     string           `json:"goal"`
+	After    []string         `json:"after"`
+	Done     bool             `json:"done"`
+	Role     string           `json:"role"`
+	Files    []string         `json:"files"`
+	Check    string           `json:"check"`
+	Review   bool             `json:"review"`
+	Fallback bool             `json:"-"`
+	Trace    *[]brain.Message `json:"-"`
 }
 
 type Threads struct {
@@ -34,6 +33,7 @@ type Threads struct {
 	Limit              *limit.Limiter
 	Brains             func(role string, fallback bool) (brain.Brain, error)
 	Workers, HandoffAt int
+	Race               bool
 }
 
 var planTool = brain.Tool{Name: "plan", Description: "Submit the task list.", Schema: json.RawMessage(`{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"goal":{"type":"string"},"after":{"type":"array","items":{"type":"string"}},"role":{"type":"string","enum":["worker","senior","lead"]},"files":{"type":"array","items":{"type":"string"}},"check":{"type":"string","description":"shell command that proves success, or empty"},"review":{"type":"boolean"}},"required":["id","goal","after","role","files","check","review"]}}},"required":["tasks"]}`)}
@@ -61,7 +61,6 @@ func (t *Threads) save(tasks []Task) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// plan loads the saved plan, or asks the coordinator brain for one.
 func (t *Threads) plan(ctx context.Context, goal string) (tasks []Task, err error) {
 	if s := t.Body.Mem.Read("plan.json"); s != "" {
 		return tasks, json.Unmarshal([]byte(s), &tasks)
@@ -75,7 +74,7 @@ func (t *Threads) plan(ctx context.Context, goal string) (tasks []Task, err erro
 		return nil, err
 	}
 	r, err := t.think(ctx, lead, "plan",
-		"You lead a team of agents doing any kind of work: code, writing, data, organizing files. Call plan with task cards. Give narrow one-output tasks to worker, multi-file ones to senior, hard ones to lead. Cards must be complete on their own. List the files each card owns. Add a check command only when one can really prove success. Set review for risky or unprovable work. Combine results in a later card that uses after.",
+		"You lead a team of agents doing any kind of work: code, writing, data, organizing files. Call plan with task cards. Give narrow one-output tasks to worker, multi-file ones to senior, hard ones to lead. Cards must be complete on their own. List the files each card owns. Add a check command wherever one can prove success: it must fail before the work is done and pass after. Set review for risky or unprovable work. Combine results in a later card that uses after.",
 		[]brain.Message{{Role: "user", Content: "Goal: " + goal + "\nFiles:\n" + files}}, []brain.Tool{planTool})
 	if err != nil {
 		return nil, err
@@ -94,6 +93,8 @@ func (t *Threads) plan(ctx context.Context, goal string) (tasks []Task, err erro
 	return nil, errors.New("coordinator gave no plan")
 }
 
+const agentSystem = "You are an agent doing one task card. Do only what it asks. You may be replacing an agent that died: check any file marked starting without done. Note decisions and failures as you go. Check your work, then call done."
+
 var (
 	errHandoff  = errors.New("context full")
 	errEscalate = errors.New("failed twice")
@@ -102,7 +103,6 @@ var (
 
 var verdictTool = brain.Tool{Name: "verdict", Description: "Judge the work.", Schema: json.RawMessage(`{"type":"object","properties":{"pass":{"type":"boolean"},"reason":{"type":"string"}},"required":["pass","reason"]}`)}
 
-// judge runs the card's check, then a reviewer if the card is risky.
 func (t *Threads) judge(ctx context.Context, task Task, report string) error {
 	if task.Check != "" {
 		if _, err := t.Body.Run(ctx, task.ID, task.Check); err != nil {
@@ -147,7 +147,6 @@ func (t *Threads) judge(ctx context.Context, task Task, report string) error {
 	return errors.New("reviewer gave no verdict")
 }
 
-// work is one brain's life on one task.
 func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 	m := t.Body.Mem
 	start := fmt.Sprintf("Overall goal: %s\nYour task %s: %s\nFiles: %v\n\nprogress.md:\n%s\nRelevant history:\n%s",
@@ -156,11 +155,17 @@ func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 	if err != nil {
 		return err
 	}
+	t.Body.Grant(task.ID, task.Files)
+	// check already green? proves little, force a review
+	if t.Body.Box && task.Check != "" {
+		if _, err := t.Body.Run(ctx, task.ID, task.Check); err == nil {
+			task.Review = true
+		}
+	}
 	failures, repeats := 0, map[string]int{}
-	system := "You are an agent doing one task card. Do only what it asks. You may be replacing an agent that died: check any file marked starting without done. Note decisions and failures as you go. Check your work, then call done."
 	msgs := []brain.Message{{Role: "user", Content: start}}
 	for turn := 0; turn < 60; turn++ {
-		r, err := t.think(ctx, worker, task.ID, system, msgs, organs.Tools)
+		r, err := t.think(ctx, worker, task.ID, agentSystem, msgs, organs.Tools)
 		if err != nil {
 			return err
 		}
@@ -186,7 +191,6 @@ func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 				out = "ERROR: " + err.Error()
 			}
 			log.Printf("[%s %s] %s", task.ID, task.Role, b.Name)
-			// Reflex: stop an agent stuck on the same failing action.
 			if strings.HasPrefix(out, "ERROR: ") {
 				k := b.Name + string(b.Input)
 				if repeats[k]++; repeats[k] >= 3 {
@@ -199,6 +203,9 @@ func (t *Threads) work(ctx context.Context, goal string, task Task) error {
 			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": b.ID, "content": out, "is_error": strings.HasPrefix(out, "ERROR: ")})
 		}
 		if finished {
+			if task.Trace != nil {
+				*task.Trace = append(msgs, brain.Message{Role: "user", Content: results})
+			}
 			return m.Snapshot()
 		}
 		if failures >= 2 {
@@ -225,7 +232,6 @@ func ready(task Task, done map[string]bool) bool {
 	return true
 }
 
-// Run plans, then feeds ready tasks to workers, replacing any that die.
 func (t *Threads) Run(ctx context.Context, goal string) error {
 	tasks, err := t.plan(ctx, goal)
 	if err != nil {
@@ -246,7 +252,7 @@ func (t *Threads) Run(ctx context.Context, goal string) error {
 			if x.Role == "" {
 				x.Role, tasks[i].Role = "worker", "worker"
 			}
-			// Never run two cards that own the same file.
+			// no two running cards share a file
 			clash := false
 			for j := range busy {
 				for _, a := range tasks[j].Files {
@@ -255,7 +261,7 @@ func (t *Threads) Run(ctx context.Context, goal string) error {
 			}
 			if !clash && failed == nil && !x.Done && !busy[i] && len(busy) < max(1, t.Workers) && ready(x, done) {
 				busy[i] = true
-				go func() { ends <- end{i, t.work(ctx, goal, x)} }()
+				go func() { ends <- end{i, t.attempt(ctx, goal, x)} }()
 			}
 		}
 		if len(busy) == 0 {
@@ -267,14 +273,12 @@ func (t *Threads) Run(ctx context.Context, goal string) error {
 		switch {
 		case e.err == nil:
 			tasks[e.i].Done, done[id] = true, true
-			t.Body.Release(id)
 			if err := t.save(tasks); err != nil {
 				failed = err
 			}
 		case errors.Is(e.err, errHandoff):
 			log.Printf("[%s] handing off to a fresh agent", id)
 		case errors.Is(e.err, errEscalate) && up[tasks[e.i].Role] != "":
-			t.Body.Release(id)
 			tasks[e.i].Role = up[tasks[e.i].Role]
 			log.Printf("[%s] moving up to %s", id, tasks[e.i].Role)
 			if err := t.save(tasks); err != nil {

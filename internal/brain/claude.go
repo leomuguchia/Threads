@@ -83,7 +83,6 @@ func parse(ctx context.Context, data []byte, h http.Header) (Reply, error) {
 		}
 		out.Blocks = append(out.Blocks, b)
 	}
-	// Limit watch: pause if the API says a window is nearly empty.
 	for _, kind := range []string{"requests", "input-tokens", "output-tokens"} {
 		p := "anthropic-ratelimit-" + kind
 		left, e1 := strconv.Atoi(h.Get(p + "-remaining"))

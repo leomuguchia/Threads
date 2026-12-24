@@ -1,4 +1,3 @@
-// Package limit keeps your own rolling windows and budgets, saved across restarts.
 package limit
 
 import (
@@ -25,7 +24,7 @@ type Limiter struct {
 	mu      sync.Mutex
 	Path    string
 	Windows []Window
-	Budget  int // tokens per task, 0 = none
+	Budget  int
 	history []Spend
 }
 
@@ -42,7 +41,6 @@ func (l *Limiter) Load() error {
 	return json.Unmarshal(b, &l.history)
 }
 
-// delay says how long until every window has room again.
 func (l *Limiter) delay(now time.Time) (d time.Duration) {
 	for _, w := range l.Windows {
 		total := 0
@@ -60,7 +58,25 @@ func (l *Limiter) delay(now time.Time) (d time.Duration) {
 	return d
 }
 
-// Wait blocks until a call is allowed.
+func (l *Limiter) Spent(who string) (n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range l.history {
+		if s.Who == who {
+			n += s.Tokens
+		}
+	}
+	return n
+}
+
+func (l *Limiter) Retire() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.history {
+		l.history[i].Who = ""
+	}
+}
+
 func (l *Limiter) Wait(ctx context.Context, who string) error {
 	for {
 		l.mu.Lock()

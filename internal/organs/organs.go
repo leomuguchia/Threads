@@ -1,4 +1,3 @@
-// Package organs: eyes, hands and memory, with the immune system and reflexes built in.
 package organs
 
 import (
@@ -13,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +22,12 @@ import (
 )
 
 type Body struct {
-	Mem    *memory.Store
-	In     *bufio.Reader // your approvals
-	ask    sync.Mutex
-	claim  sync.Mutex
-	owners map[string]string // file -> task
+	Mem   *memory.Store
+	In    *bufio.Reader
+	ask   sync.Mutex
+	claim sync.Mutex
+	cards map[string][]string
+	Box   bool
 }
 
 type Args struct{ Path, Content, Old, New, Text, Command string }
@@ -40,7 +41,6 @@ func tool(name, desc string, params ...string) brain.Tool {
 	return brain.Tool{Name: name, Description: desc, Schema: s}
 }
 
-// Tools is what a worker brain can ask its body to do.
 var Tools = []brain.Tool{
 	tool("list", "List project files."),
 	tool("read", "Read a file.", "path"),
@@ -48,7 +48,7 @@ var Tools = []brain.Tool{
 	tool("recall", "Search the history of all agents.", "text"),
 	tool("write", "Create or replace a whole file.", "path", "content"),
 	tool("edit", "Replace one unique piece of a file.", "path", "old", "new"),
-	tool("run", "Run a shell command in the project. The user must approve it.", "command"),
+	tool("run", "Run a shell command to test or inspect. It may not be able to write; change files with write or edit.", "command"),
 	tool("note", "Record a decision, what failed, or the next step in progress.md.", "text"),
 	tool("done", "Finish the task with a short report.", "text"),
 }
@@ -59,7 +59,7 @@ func (b *Body) safe(path string) (string, error) {
 	}
 	full := b.Mem.Root
 	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
-		if part == ".git" || part == ".threads" || part == ".env" {
+		if part == ".git" || part == ".threads" || strings.HasPrefix(part, ".env") || part == "roles.json" {
 			return "", errors.New("refused: protected path")
 		}
 		full = filepath.Join(full, part)
@@ -78,7 +78,7 @@ func (b *Body) files() (out []string) {
 		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".threads" || d.Name() == "node_modules") {
 			return filepath.SkipDir
 		}
-		if d.Type().IsRegular() && d.Name() != ".env" {
+		if d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".env") {
 			rel, _ := filepath.Rel(b.Mem.Root, p)
 			out = append(out, rel)
 		}
@@ -87,30 +87,21 @@ func (b *Body) files() (out []string) {
 	return out
 }
 
-// change is a reflex: claim, announce, act, record, snapshot.
 func (b *Body) change(task, path, content string) error {
 	p, err := b.safe(path)
 	if err != nil {
 		return err
 	}
-	b.claim.Lock()
-	if b.owners == nil {
-		b.owners = map[string]string{}
+	if !b.owns(task, path) {
+		return fmt.Errorf("refused: %s is not on your card", path)
 	}
-	key := filepath.Clean(path)
-	if o := b.owners[key]; o != "" && o != task {
-		b.claim.Unlock()
-		return fmt.Errorf("refused: task %s owns %s", o, path)
-	}
-	b.owners[key] = task
-	b.claim.Unlock()
 	if err := b.Mem.Append("progress.md", "- ["+task+"] starting "+path); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	// Reflex: broken output never replaces a file; it is kept as a draft.
+	// broken go/json goes to .draft, never over the real file
 	var broken error
 	switch filepath.Ext(p) {
 	case ".go":
@@ -135,30 +126,42 @@ func (b *Body) change(task, path, content string) error {
 	return b.Mem.Snapshot()
 }
 
-// Release frees a finished task's files.
-func (b *Body) Release(task string) {
+func (b *Body) Grant(task string, files []string) {
 	b.claim.Lock()
 	defer b.claim.Unlock()
-	for f, o := range b.owners {
-		if o == task {
-			delete(b.owners, f)
-		}
+	if b.cards == nil {
+		b.cards = map[string][]string{}
 	}
+	b.cards[task] = files
+}
+
+func (b *Body) owns(task, path string) bool {
+	b.claim.Lock()
+	defer b.claim.Unlock()
+	return slices.ContainsFunc(b.cards[task], func(f string) bool { return filepath.Clean(f) == filepath.Clean(path) })
 }
 
 func (b *Body) Run(ctx context.Context, task, command string) (string, error) {
-	b.ask.Lock()
-	defer b.ask.Unlock()
-	fmt.Printf("\n[%s] wants to run: %q\nallow? [y/N] ", task, command)
-	line, _ := b.In.ReadString('\n')
-	if strings.TrimSpace(line) != "y" {
-		return "", errors.New("the user refused this command")
+	var cmd *exec.Cmd
+	if !b.Box {
+		b.ask.Lock()
+		defer b.ask.Unlock()
+		fmt.Printf("\n[%s] wants to run: %q\nallow? [y/N] ", task, command)
+		line, _ := b.In.ReadString('\n')
+		if strings.TrimSpace(line) != "y" {
+			return "", errors.New("the user refused this command")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir, cmd.WaitDelay = b.Mem.Root, 5*time.Second
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")} // no API keys
+	if b.Box {
+		cmd = sandbox(ctx, b.Mem.Root, command, false)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		cmd.Dir = b.Mem.Root
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	}
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if serr := b.Mem.Snapshot(); serr != nil {
 		return "", serr
@@ -176,7 +179,6 @@ func clip(s string) string {
 	return s
 }
 
-// Do runs one organ. Errors go back to the brain as pain.
 func (b *Body) Do(ctx context.Context, task, name string, raw json.RawMessage) (out string, err error) {
 	var a Args
 	if err := json.Unmarshal(raw, &a); err != nil {
